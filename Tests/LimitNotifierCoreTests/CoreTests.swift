@@ -208,8 +208,56 @@ Last 24h · 1258 requests · 11 sessions
   95% of your usage came from subagent-heavy sessions
 """
 
+/// Живой вывод от 26 декабря 2026. Сброс уже в следующем году, поэтому в дате
+/// появился год, а "Что ест лимит" стало списком советов.
+let decemberOutput = """
+You are currently using your subscription to power your Claude Code usage
+
+Current week (all models): 11% used · day 1 of 7 · resets Jan 1, 2027 at 8pm (Europe/Riga)
+Current week (Fable): 0% used · resets Jan 1, 2027 at 8pm (Europe/Riga)
+
+What's contributing to your usage?
+Approximate · sessions on this machine only · shares overlap
+
+Last 24h · 8281 requests · 12 sessions
+  99%  Check which models your subagents use · share covers whole sessions, not only subagents
+  90%  Save workflows for big tasks · 145 agents ran, mostly in ~/project
+  78%  Start fresh when you switch tasks · run /clear
+  Top skills: /research 1%
+  Top subagents: workflow-subagent 88%, research 2%
+
+Last 7d · 36102 requests · 23 sessions
+  98%  Check which models your subagents use · share covers whole sessions, not only subagents
+  82%  Save workflows for big tasks · 801 agents ran, mostly in ~/project
+  74%  Start fresh when you switch tasks · run /clear
+  Top subagents: workflow-subagent 75%, general-purpose 5%
+"""
+
 @Suite("Разбор вывода claude -p /usage")
 struct ParseTests {
+
+    /// Регресс: год в дате ломал разбор, и вместо времени до сброса стояло
+    /// "--" в строке меню и "no data yet" в панели.
+    @Test("Дата сброса с годом разбирается")
+    func resetWithYear() throws {
+        let now = utc(2026, 12, 26, 7, 0)
+        let snap = try #require(UsageClient.parse(decemberOutput, now: now))
+        #expect(snap.rows.map(\.percent) == [11, 0])
+        // 8 вечера 1 января в Риге это 18:00 UTC.
+        #expect(snap.rows.map(\.resetsAt) == [utc(2027, 1, 1, 18, 0), utc(2027, 1, 1, 18, 0)])
+        #expect(StatusBar.parts(from: snap, now: now).weeklyTime == "6d")
+
+        // С минутами, и уже после смены года.
+        #expect(UsageClient.resetDate(in: "9% used · resets Jan 1, 2027 at 8:30pm (Europe/Riga)",
+                                      now: utc(2027, 1, 1, 1, 0)) == utc(2027, 1, 1, 18, 30))
+    }
+
+    /// Без года под Новый год всё равно угадываем следующий.
+    @Test("Дата без года через границу года")
+    func resetWithoutYearAcrossNewYear() {
+        #expect(UsageClient.resetDate(in: "9% used · resets Jan 1 at 8pm (Europe/Riga)",
+                                      now: utc(2026, 12, 26, 7, 0)) == utc(2027, 1, 1, 18, 0))
+    }
 
     /// Момент незадолго до сброса сессии из эталона.
     private let now = utc(2026, 7, 22, 12, 0)
@@ -588,6 +636,17 @@ struct InsightsTests {
         #expect(week.subagents.first?.percent == 21)
     }
 
+    @Test("Декабрьский вывод: советы вместо фраз, строки совпадают между окнами")
+    func december() throws {
+        let windows = try #require(UsageInsights.parse(decemberOutput)).windows
+        #expect(windows.map(\.requests) == [8281, 36102])
+        #expect(windows.map { $0.behaviors.map(\.percent) } == [[99, 90, 78], [98, 82, 74]])
+        // Хвосты с числами у окон разные, а сама строка обязана быть одна.
+        #expect(windows[0].behaviors.map(\.text) == windows[1].behaviors.map(\.text))
+        #expect(windows[0].behaviors.last?.text == "Start fresh when you switch tasks")
+        #expect(windows.map { $0.subagents.first?.percent } == [88, 75])
+    }
+
     /// Раздел приходит в том же ответе, что и лимиты: отдельно его не спрашиваем.
     @Test("Едет вместе со снимком лимитов")
     func attachedToSnapshot() throws {
@@ -652,7 +711,7 @@ struct PricingTests {
         #expect(Pricing.forModel("claude-opus-5")?.input == 5)
         #expect(Pricing.forModel("claude-fable-5-1")?.cacheRead == 0.25)
         // Ещё не вышедшая версия не должна получить чужую цену.
-        #expect(Pricing.forModel("claude-opus-5-6") == nil)
+        #expect(Pricing.forModel("claude-opus-5-7") == nil)
         #expect(Pricing.forModel("claude-fable-5-3") == nil)
         // Пометка контекста и дата сборки это та же модель.
         #expect(Pricing.forModel("claude-opus-5-5[1m]")?.input == 4)
@@ -664,6 +723,10 @@ struct PricingTests {
     /// Чтение кэша это почти весь объём, и у новых моделей оно дешевле.
     @Test("Чтение кэша по своему множителю у каждой модели")
     func cacheHitMultipliers() {
+        #expect(Pricing.forModel("claude-opus-5-6")?.output == 20)
+        #expect(Pricing.forModel("claude-opus-5-6")?.cacheRead == 0.20)
+        #expect(Pricing.forModel("claude-sonnet-5-6")?.output == 10)
+        #expect(Pricing.forModel("claude-sonnet-5-6")?.cacheRead == 0.10)
         #expect(Pricing.forModel("claude-opus-5-5")?.cacheRead == 0.20)
         #expect(Pricing.forModel("claude-sonnet-5-5")?.cacheRead == 0.10)
         #expect(Pricing.forModel("claude-fable-5-2")?.cacheRead == 0.20)
@@ -1606,7 +1669,7 @@ struct ScanStateTests {
         state.advance(root: root, now: now, calendar: cal())
         state.advance(root: root, now: now, calendar: cal())
         #expect(state.days["2026-07-30"]?["Opus 4.8"] == 50)
-        #expect(state.files == 1)
+        #expect(state.sessions.count == 1)
     }
 
     /// Недописанная строка в счёт не идёт: файл могут дописывать прямо сейчас.
@@ -1651,6 +1714,107 @@ struct ScanStateTests {
                                                                 encoding: .utf8)
         state.advance(root: root, now: now, calendar: cal())
         #expect(state.days["2026-07-30"]?["Opus 4.8"] == 100)   // а не 600
+    }
+
+    /// Регресс: кэш claude свежий, а сессия писалась пять дней назад. Её деньги
+    /// в недельную сумму при полном пересчёте не попадали.
+    @Test("Свежий кэш claude не урезает деньги за неделю")
+    func freshCacheKeepsWeek() throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let now = utc(2026, 7, 31, 9, 0)
+        let old = root.appendingPathComponent("a.jsonl")
+        try (line(day: "2026-07-26", tokens: 1_000_000) + "\n").write(to: old, atomically: true,
+                                                                    encoding: .utf8)
+        try FileManager.default.setAttributes([.modificationDate: utc(2026, 7, 26, 12, 0)],
+                                              ofItemAtPath: old.path)
+        let cache = root.appendingPathComponent("stats-cache.json")
+        try """
+        {"lastComputedDate":"2026-07-30","totalSessions":1,
+         "dailyModelTokens":[{"date":"2026-07-26","tokensByModel":{"claude-opus-4-8":1000000}}]}
+        """.write(to: cache, atomically: true, encoding: .utf8)
+
+        let result = StatsScanner.load(cache: cache, root: root, now: now, calendar: cal(),
+                                       state: root.appendingPathComponent("scan.json"))
+        #expect(result.spend.week == 5)          // миллион входа Opus 4.8
+        #expect(result.stats.transcripts == 1)   // и сессия не посчитана второй раз
+    }
+
+    /// Регресс: первый проход застал файл ещё без ответа, и сессия терялась.
+    @Test("Сессия, начатая без ответа, считается, когда ответ появится")
+    func sessionCountsAfterFirstAnswer() throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("a.jsonl")
+        let now = utc(2026, 7, 31, 9, 0)
+        var state = ScanState()
+        try "{\"type\":\"user\"}\n".write(to: file, atomically: true, encoding: .utf8)
+        state.advance(root: root, now: now, calendar: cal())
+        try ("{\"type\":\"user\"}\n" + line(day: "2026-07-31", tokens: 5) + "\n")
+            .write(to: file, atomically: true, encoding: .utf8)
+        state.advance(root: root, now: now, calendar: cal())
+        #expect(state.stats(now: now, calendar: cal()).transcripts == 1)
+    }
+
+    /// Регресс: один ответ лежит в логе несколькими строками с одним id, и все
+    /// они складывались. Деньги и токены выходили почти втрое больше.
+    @Test("Повторы одного ответа не складываются, даже между проходами")
+    func repeatedAnswerCountsOnce() throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("a.jsonl")
+        func answer(_ id: String, output: Int) -> String {
+            """
+            {"timestamp":"2026-07-30T12:00:00.000Z","message":{"id":"\(id)","model":"claude-opus-4-8",\
+            "usage":{"input_tokens":10,"output_tokens":\(output),"cache_read_input_tokens":1000}}}
+
+            """
+        }
+        let now = StatsSlicer.isoDate("2026-07-31")!
+        var state = ScanState()
+        // Первая строка ответа пишется с неполным выводом, дальше он дорастает.
+        var text = answer("m1", output: 1) + answer("m1", output: 90)
+        try text.write(to: file, atomically: true, encoding: .utf8)
+        state.advance(root: root, now: now, calendar: cal())
+        // Ещё одна строка того же ответа приходит уже в следующий проход.
+        text += answer("m1", output: 90) + answer("m2", output: 40)
+        try text.write(to: file, atomically: true, encoding: .utf8)
+        state.advance(root: root, now: now, calendar: cal())
+
+        #expect(state.days["2026-07-30"]?["Opus 4.8"] == 100 + 50)
+        #expect(state.requests["2026-07-30"] == 2)
+        #expect(state.totals["2026-07-30"]?.tokens == 1100 + 1050)
+        // 20 входа по 5, 130 вывода по 25 и 2000 кэша по 0.5 за миллион.
+        let cost = try #require(state.totals["2026-07-30"]?.cost["Opus 4.8"])
+        #expect(abs(cost - 0.00435) < 1e-9)
+    }
+
+    /// Регресс: число сессий бралось из кэша claude и стояло месяцами. Теперь
+    /// начатые после него досчитываем сами, субагенты за сессию не идут.
+    @Test("Сессии после кэша claude досчитываются, субагенты нет")
+    func sessionsAfterCache() throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let sub = root.appendingPathComponent("p/new/subagents")
+        try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
+        func put(_ path: String, _ day: String) throws {
+            try (line(day: day, tokens: 5) + "\n").write(to: root.appendingPathComponent(path),
+                                                        atomically: true, encoding: .utf8)
+        }
+        try put("p/old.jsonl", "2026-07-29")
+        try put("p/new.jsonl", "2026-07-31")
+        try put("p/new/subagents/agent-1.jsonl", "2026-07-31")
+        let now = utc(2026, 7, 31, 13, 0)
+        var state = ScanState()
+        state.advance(root: root, now: now, calendar: cal())
+        state.advance(root: root, now: now, calendar: cal())   // повтор не удваивает
+
+        let cached = UsageStats(days: ["2026-07-29": ["Opus 4.8": 5]], hours: [:], requests: [:],
+                                transcripts: 84, bestStreak: 0, currentStreak: 0, scannedAt: now,
+                                cacheUpTo: "2026-07-30")
+        let merged = StatsScanner.merge(cached, fresh: state.stats(now: now, calendar: cal()),
+                                        now: now, calendar: cal())
+        #expect(merged.transcripts == 85)
     }
 
     /// Удалённый транскрипт остаётся посчитанным: claude подчищает старые
@@ -1711,14 +1875,14 @@ struct ScanStateTests {
         state.offsets["/a.jsonl"] = 42
         state.days["2026-07-30"] = ["Opus 4.8": 7]
         state.totals["2026-07-30"] = .init(cost: ["Opus 4.8": 1.5], tokens: 9)
-        state.files = 1
+        state.sessions["a.jsonl"] = "2026-07-30"
         state.write(to: url)
 
         let back = try #require(ScanState.read(url))
         #expect(back.offsets["/a.jsonl"] == 42)
         #expect(back.days["2026-07-30"]?["Opus 4.8"] == 7)
         #expect(back.totals["2026-07-30"]?.tokens == 9)
-        #expect(back.files == 1)
+        #expect(back.sessions.count == 1)
     }
 }
 

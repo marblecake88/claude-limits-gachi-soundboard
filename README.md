@@ -1,6 +1,6 @@
 # claude limits gachi soundboard
 
-[![release](https://img.shields.io/badge/release-v1.11-ff598c)](https://github.com/marblecake88/claude-limits-gachi-soundboard/releases)
+[![release](https://img.shields.io/badge/release-v1.12-ff598c)](https://github.com/marblecake88/claude-limits-gachi-soundboard/releases)
 [![downloads](https://img.shields.io/github/downloads/marblecake88/claude-limits-gachi-soundboard/total)](https://github.com/marblecake88/claude-limits-gachi-soundboard/releases)
 [![license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 ![macos](https://img.shields.io/badge/macos-14%2B-black)
@@ -41,10 +41,10 @@
 за сегодня, за неделю и за всё время, с разбивкой по моделям. Считается локально из
 транскриптов и кэша claude, цифры сходятся с его собственной вкладкой Stats. Там же блок
 «Что ест лимит»: сам claude прикидывает, сколько запросов и сессий было за сутки и за
-неделю, какая доля работы шла с контекстом больше 150k и с субагентами, и какой субагент
-самый прожорливый. Транскрипты
-дочитываются с того места, где остановились в прошлый раз, поэтому панель открывается сразу
-с готовыми цифрами, а сегодняшний день обновляется на глазах, пока она открыта.
+неделю, какая доля пришлась на субагентов, воркфлоу и сессии на много часов, и какой
+субагент самый прожорливый. Транскрипты дочитываются с того места, где остановились в
+прошлый раз, поэтому панель открывается сразу с готовыми цифрами, а сегодняшний день
+обновляется на глазах, пока она открыта.
 
 **Гачи-саундборд.** Тридцать звуков. Жмёшь кошку, играет случайный, или тыкаешь конкретный
 на сетке. Ради этого всё и затевалось.
@@ -154,10 +154,10 @@ looking at that window, the app stays quiet.
 an activity map for all time, model shares, streaks. Plus spend at API rates for today, the
 week and all time, broken down by model. Computed locally from transcripts and claude's own
 cache, and the numbers match its Stats tab. Next to it, "What eats the limit": claude's own
-estimate of requests and sessions over the day and the week, how much of the work ran with
-over 150k of context or with subagents, and which subagent is the hungriest. Transcripts are read from where the last pass
-stopped, so the pane opens with the numbers already there, and today keeps updating while you
-watch it.
+estimate of requests and sessions over the day and the week, how much of it went to subagents,
+workflows and sessions running for many hours, and which subagent is the hungriest.
+Transcripts are read from where the last pass stopped, so the pane opens with the numbers
+already there, and today keeps updating while you watch it.
 
 **Gachi soundboard.** Thirty sounds. Click the cat for a random one, or tap a specific one
 on the grid. This is what the whole thing was built for.

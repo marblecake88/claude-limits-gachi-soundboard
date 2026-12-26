@@ -38,6 +38,9 @@ public struct UsageStats: Sendable, Equatable {
     /// Полные итоги дня из транскриптов: деньги по моделям и объём с кэшевыми
     /// токенами. Нужны, чтобы досчитать дни, до которых кэш claude ещё не дошёл.
     public let totalsByDay: [String: DayTotals]
+    /// День начала каждой сессии из своего скана: кэш claude знает только те,
+    /// что были до cacheUpTo, остальные досчитываем отсюда.
+    public let sessionDays: [String]
     public let bestStreak: Int
     public let currentStreak: Int
     public let scannedAt: Date
@@ -57,7 +60,9 @@ public struct UsageStats: Sendable, Equatable {
                 bestStreak: Int, currentStreak: Int, scannedAt: Date,
                 lifetimeTokens: Int = 0, cacheUpTo: String? = nil,
                 lifetimeCost: [String: Double] = [:],
-                totalsByDay: [String: DayTotals] = [:]) {
+                totalsByDay: [String: DayTotals] = [:],
+                sessionDays: [String] = []) {
+        self.sessionDays = sessionDays
         self.lifetimeTokens = lifetimeTokens
         self.cacheUpTo = cacheUpTo
         self.lifetimeCost = lifetimeCost
@@ -255,7 +260,11 @@ public enum StatsScanner {
         //
         // Сутки назад с запасом: файл могли дописать после того, как кэш его
         // посчитал, а лишний день чтения дешевле пропущенного.
-        let since = cached?.cacheUpTo.flatMap(StatsSlicer.isoDate)?.addingTimeInterval(-86400)
+        //
+        // И не ближе восьми дней: деньги за неделю берутся только из своего скана,
+        // при свежем кэше полный пересчёт терял бы файлы двух-семидневной давности.
+        let since = cached?.cacheUpTo.flatMap(StatsSlicer.isoDate)
+            .map { min($0.addingTimeInterval(-86400), now.addingTimeInterval(-8 * 86400)) }
 
         var state = rebuild ? ScanState() : (ScanState.read(stateURL) ?? ScanState())
         state.advance(root: root, since: since, now: now, calendar: calendar)
@@ -357,10 +366,11 @@ public enum StatsScanner {
             for (model, money) in totals.cost { cost[model, default: 0] += money }
         }
 
-        // Сессии берём у claude, а не свои. Свой счёт это файлы транскриптов, а
-        // у каждого субагента файл собственный, и число раздувается втрое: 211
-        // против 79 на моей машине. Показываем то же, что показывает claude.
-        let sessions = cached.transcripts > 0 ? cached.transcripts : fresh.transcripts
+        // Сессии берём у claude: старые транскрипты он стирает, и своих было бы
+        // меньше. Но кэш у него может стоять месяцами, поэтому сессии, начатые
+        // после него, добавляем сами, без файлов субагентов.
+        let newer = fresh.sessionDays.filter { day in cached.cacheUpTo.map { day > $0 } ?? false }
+        let sessions = cached.transcripts > 0 ? cached.transcripts + newer.count : fresh.transcripts
 
         let (best, current) = streaks(days.keys.sorted(), now: now, calendar: calendar)
         return UsageStats(days: days, hours: fresh.hours, requests: requests,

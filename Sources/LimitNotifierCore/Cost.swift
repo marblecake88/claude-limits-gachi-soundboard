@@ -10,7 +10,7 @@ public struct Prices: Sendable, Equatable {
     public let input: Double
     public let output: Double
     /// Во сколько от input обходится чтение из кэша. У большинства моделей 0.1,
-    /// но у новых меньше: у Opus 5.5 и Sonnet 5.5 0.05, у Fable 5.1 и 5.2 0.025.
+    /// но у новых меньше: у Opus и Sonnet 5.5 и 5.6 0.05, у Fable 5.1 и 5.2 0.025.
     /// Чтение кэша это 99% объёма, так что ошибка тут умножается на всё.
     public let cacheHit: Double
 
@@ -27,7 +27,7 @@ public struct Prices: Sendable, Equatable {
 }
 
 public enum Pricing {
-    /// Сверено с platform.claude.com/docs/en/about-claude/pricing на 2026-11-14.
+    /// Сверено с platform.claude.com/docs/en/about-claude/pricing на 2026-12-26.
     /// Модели, по которым у меня нет подтверждённой цены, сюда не внесены
     /// намеренно: лучше показать их в списке неизвестных, чем выдумать.
     public static let table: [(model: String, prices: Prices)] = [
@@ -37,11 +37,13 @@ public enum Pricing {
         ("claude-mythos-5-2", Prices(input: 8,  output: 40, cacheHit: 0.025)),
         ("claude-mythos-5-1", Prices(input: 10, output: 50, cacheHit: 0.025)),
         ("claude-mythos-5",   Prices(input: 10, output: 50)),
+        ("claude-opus-5-6",   Prices(input: 4,  output: 20, cacheHit: 0.05)),
         ("claude-opus-5-5",   Prices(input: 4,  output: 20, cacheHit: 0.05)),
         ("claude-opus-5",     Prices(input: 5,  output: 25)),
         ("claude-opus-4-8",   Prices(input: 5,  output: 25)),
         ("claude-opus-4-7",   Prices(input: 5,  output: 25)),
         ("claude-opus-4-6",   Prices(input: 5,  output: 25)),
+        ("claude-sonnet-5-6", Prices(input: 2,  output: 10, cacheHit: 0.05)),
         ("claude-sonnet-5-5", Prices(input: 2,  output: 10, cacheHit: 0.05)),
         // Вводная цена Sonnet 5 стала постоянной, подорожания с 1 сентября не было.
         ("claude-sonnet-5",   Prices(input: 2,  output: 10)),
@@ -221,7 +223,7 @@ public enum CostScanner {
     }
 
     /// То же построчное чтение, но с продолжением: начинаем с offset и
-    /// возвращаем, докуда дочитали.
+    /// возвращаем, докуда дочитали. Отдаёт только строки, где есть "usage".
     ///
     /// Возвращаем позицию последнего полного перевода строки, а хвост без него
     /// не отдаём и в счёт не берём: файл могут дописывать прямо сейчас, и
@@ -236,15 +238,28 @@ public enum CostScanner {
         var consumed = offset
         var buffer = Data()
         let newline = UInt8(ascii: "\n")
-        while let chunk = try? handle.read(upToCount: 1 << 20), !chunk.isEmpty {
-            buffer.append(chunk)
-            while let idx = buffer.firstIndex(of: newline) {
-                let line = buffer[buffer.startIndex..<idx]
-                consumed += UInt64(buffer.distance(from: buffer.startIndex, to: idx) + 1)
-                buffer.removeSubrange(buffer.startIndex...idx)
-                if let text = String(data: line, encoding: .utf8) { body(text) }
+        let marker = Data("\"usage\"".utf8)
+        // Пул на каждый кусок обязателен: разбор json плодит временные объекты, и
+        // без него за полный проход они копились гигабайтами до самого конца.
+        func next() -> Bool {
+            autoreleasepool {
+                guard let chunk = try? handle.read(upToCount: 1 << 20), !chunk.isEmpty else { return false }
+                buffer.append(chunk)
+                var start = buffer.startIndex
+                while let idx = buffer[start...].firstIndex(of: newline) {
+                    let line = buffer[start..<idx]
+                    start = idx + 1
+                    // Отсев по байтам, до превращения в строку: нужных строк меньшинство.
+                    if line.range(of: marker) != nil, let text = String(data: line, encoding: .utf8) {
+                        body(text)
+                    }
+                }
+                consumed += UInt64(start - buffer.startIndex)
+                buffer.removeSubrange(buffer.startIndex..<start)
+                return true
             }
         }
+        while next() {}
         return consumed
     }
 

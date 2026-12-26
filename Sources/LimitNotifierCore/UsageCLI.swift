@@ -169,7 +169,7 @@ public struct UsageClient {
 
     /// Разбирает "resets Jul 22 at 10:10pm (Europe/Riga)".
     ///
-    /// Года в выводе нет, поэтому подбираем тот, при котором дата попадает в
+    /// Года в выводе обычно нет, поэтому подбираем тот, при котором дата попадает в
     /// разумное окно вокруг текущего момента: сброс всегда впереди, но под
     /// новый год прошлогодняя подстановка дала бы дату далеко в прошлом.
     static func resetDate(in tail: String, now: Date) -> Date? {
@@ -190,8 +190,15 @@ public struct UsageClient {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = zone
         let year = calendar.component(.year, from: now)
+        var years = [year, year + 1, year - 1]
+        // Когда сброс уже в следующем году, claude дописывает год сам:
+        // "Jan 1, 2027 at 8pm". Тогда гадать не надо, берём его.
+        if let r = body.range(of: #",\s*\d{4}\b"#, options: .regularExpression) {
+            years = [Int(body[r].suffix(4)) ?? year]
+            body.removeSubrange(r)
+        }
 
-        for candidate in [year, year + 1, year - 1] {
+        for candidate in years {
             for format in ["MMM d h:mma", "MMM d ha", "MMM d HH:mm"] {
                 let f = DateFormatter()
                 f.locale = Locale(identifier: "en_US_POSIX")
@@ -226,7 +233,9 @@ public struct UsageInsights: Sendable, Equatable {
         public let subagents: [Subagent]
     }
 
-    /// "77% of your usage was at >150k context" -> 77, "was at >150k context".
+    /// До декабря 2026: "77% of your usage was at >150k context" -> 77,
+    /// "was at >150k context". Теперь это советы: "78%  Start fresh when you
+    /// switch tasks · run /clear" -> 78, "Start fresh when you switch tasks".
     public struct Behavior: Sendable, Equatable {
         public let percent: Int
         public let text: String
@@ -235,6 +244,21 @@ public struct UsageInsights: Sendable, Equatable {
         /// показываем как есть, только без служебного начала фразы.
         public var label: String {
             let lower = text.lowercased()
+            switch lower {
+            case "check which models your subagents use":
+                return L.s("сессии с субагентами", "subagent-heavy sessions")
+            case "save workflows for big tasks":
+                return L.s("сессии с воркфлоу", "workflow sessions")
+            case "review sessions active over many hours":
+                return L.s("сессии на 8+ часов", "sessions over 8+ hours")
+            case "start fresh when you switch tasks":
+                return L.s("новая задача: жми /clear", "new task: run /clear")
+            case "compact before you step away":
+                return L.s("перед паузой: /compact", "before a break: /compact")
+            case "run fewer sessions at once":
+                return L.s("много сессий сразу", "many sessions at once")
+            default: break
+            }
             if let range = lower.range(of: ">"), lower.contains("context") {
                 let size = lower[range.upperBound...].prefix { $0.isNumber || $0 == "k" || $0 == "m" }
                 if !size.isEmpty { return L.s("контекст больше \(size)", "context over \(size)") }
@@ -286,12 +310,12 @@ public struct UsageInsights: Sendable, Equatable {
             }
             guard open else { continue }
 
-            if let mark = line.range(of: "% of your usage ") {
-                let number = line[..<mark.lowerBound]
-                if let percent = Int(number) {
-                    behaviors.append(Behavior(percent: percent,
-                                              text: String(line[mark.upperBound...])))
-                }
+            if let mark = line.range(of: #"^\d+%\s+(of your usage )?"#, options: .regularExpression),
+               let percent = Int(line[mark].prefix { $0.isNumber }) {
+                // Хвост после точки отбрасываем: там числа, свои у каждого окна,
+                // и одна и та же строка перестала бы совпадать между окнами.
+                let text = line[mark.upperBound...].components(separatedBy: " · ")[0]
+                behaviors.append(Behavior(percent: percent, text: text))
                 continue
             }
 

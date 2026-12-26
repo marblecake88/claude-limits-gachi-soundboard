@@ -842,7 +842,11 @@ final class AppModel: ObservableObject {
             }.value
             // Логируем только когда картина изменилась, иначе за сутки набежит
             // 720 одинаковых строк и в логе ничего не найдёшь.
-            let digest = fresh.rows.map { "\($0.label) \($0.percent)%" }.joined(separator: ", ")
+            // Дату сброса, которую не разобрали, пишем тоже: claude меняет формат
+            // без предупреждения, и в панели это выглядит просто прочерком.
+            let digest = fresh.rows.map {
+                "\($0.label) \($0.percent)%" + ($0.resetsAt == nil ? " без даты сброса" : "")
+            }.joined(separator: ", ")
             if digest != lastDigest {
                 Log.write("fetch ok: \(digest)")
                 lastDigest = digest

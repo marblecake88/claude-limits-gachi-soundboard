@@ -21,8 +21,24 @@ public struct ScanState: Codable, Sendable {
     /// Часы с датой в ключе: "2026-07-31 14". Дата нужна, чтобы на смене суток
     /// вчерашние часы отвалились сами, а не остались поверх сегодняшних.
     public var hours: [String: [String: Int]] = [:]
-    /// Файлов, из которых что-то посчитано.
-    public var files = 0
+    /// Сессия (её транскрипт) -> день первого ответа. Файлы субагентов сюда не
+    /// идут: их в десятки раз больше, а сессия одна.
+    public var sessions: [String: String] = [:]
+    /// Последний ответ каждого файла и сколько по нему уже учтено.
+    ///
+    /// Один ответ claude пишет несколькими строками подряд, по строке на блок, и
+    /// в каждой повторяет id и usage. Складывать их все значит завысить деньги в
+    /// 2,8 раза (замер 26.12.2026: 22448 строк на 8126 ответов, сам claude
+    /// насчитал 8281). Поэтому по повтору добавляем только прирост.
+    // ponytail: копии ответов в разных файлах (resume, fork) считаются дважды,
+    // это до 6%. Понадобится точнее, хранить все id, а не последний.
+    public var last: [String: Answer] = [:]
+    public struct Answer: Codable, Sendable {
+        var id: String?
+        var tokens = 0
+        var volume = 0
+        var cost = 0.0
+    }
     /// Модели, для которых нет тарифа: их объём есть, а денег нет, и об этом
     /// надо знать по логу, а не гадать, почему сумма занижена.
     public var unknownModels: [String] = []
@@ -34,7 +50,7 @@ public struct ScanState: Codable, Sendable {
     /// Pricing.table номер поднимается, и состояние с чужим номером считается
     /// заново целиком. Файлы без номера, из версий до 1.11, тоже.
     public var pricing = ScanState.currentPricing
-    public static let currentPricing = 2
+    public static let currentPricing = 3
 
     public init() {}
 
@@ -86,12 +102,12 @@ public struct ScanState: Codable, Sendable {
             if let known, size < known { shrank = true; break }
             guard size > (known ?? 0) else { continue }
 
-            var used = false
+            let isSession = !key.contains("/subagents/")
             let end = CostScanner.forEachLine(of: url, from: known ?? 0) { line in
-                if take(line, calendar: calendar) { used = true }
+                guard let day = take(line, key: key, calendar: calendar) else { return }
+                if isSession, sessions[key] == nil { sessions[key] = day }
             }
             offsets[key] = end
-            if used, known == nil { files += 1 }
         }
 
         if shrank {
@@ -103,12 +119,13 @@ public struct ScanState: Codable, Sendable {
         }
 
         offsets = offsets.filter { present.contains($0.key) }
+        last = last.filter { present.contains($0.key) }
         scannedAt = now
     }
 
-    /// Разбирает одну строку транскрипта. true, если она пошла в счёт.
-    private mutating func take(_ line: String, calendar: Calendar) -> Bool {
-        guard line.contains("\"usage\"") else { return false }
+    /// Разбирает одну строку транскрипта. День записи, если она пошла в счёт.
+    private mutating func take(_ line: String, key: String, calendar: Calendar) -> String? {
+        guard line.contains("\"usage\"") else { return nil }
         guard let data = line.data(using: .utf8),
               let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let message = root["message"] as? [String: Any],
@@ -116,29 +133,37 @@ public struct ScanState: Codable, Sendable {
               let model = message["model"] as? String, !model.hasPrefix("<"),
               let stamp = root["timestamp"] as? String,
               let at = CostScanner.iso(stamp)
-        else { return false }
+        else { return nil }
 
         let tokens = CostScanner.int(usage["input_tokens"]) + CostScanner.int(usage["output_tokens"])
-        guard tokens > 0 else { return false }
+        guard tokens > 0 else { return nil }
 
-        let short = StatsScanner.shortName(model)
-        let day = StatsScanner.dayKey(at, calendar: calendar)
-        days[day, default: [:]][short, default: 0] += tokens
-        requests[day, default: 0] += 1
-        hours["\(day) \(StatsScanner.hourKey(at, calendar: calendar))",
-              default: [:]][short, default: 0] += tokens
-
-        var totalsForDay = totals[day] ?? UsageStats.DayTotals()
-        totalsForDay.tokens += tokens
-            + CostScanner.int(usage["cache_read_input_tokens"])
-            + CostScanner.int(usage["cache_creation_input_tokens"])
+        var answer = Answer(id: message["id"] as? String, tokens: tokens,
+                            volume: tokens + CostScanner.int(usage["cache_read_input_tokens"])
+                                + CostScanner.int(usage["cache_creation_input_tokens"]))
         if let prices = Pricing.forModel(model, prompt: CostScanner.promptSize(usage)) {
-            totalsForDay.cost[short, default: 0] += CostScanner.price(usage: usage, prices: prices)
+            answer.cost = CostScanner.price(usage: usage, prices: prices)
         } else if !unknownModels.contains(model) {
             unknownModels.append(model)
         }
+        let isRepeat = answer.id != nil && last[key]?.id == answer.id
+        let counted = isRepeat ? last[key]! : Answer()
+        last[key] = answer
+
+        let short = StatsScanner.shortName(model)
+        let day = StatsScanner.dayKey(at, calendar: calendar)
+        days[day, default: [:]][short, default: 0] += tokens - counted.tokens
+        requests[day, default: 0] += isRepeat ? 0 : 1
+        hours["\(day) \(StatsScanner.hourKey(at, calendar: calendar))",
+              default: [:]][short, default: 0] += tokens - counted.tokens
+
+        var totalsForDay = totals[day] ?? UsageStats.DayTotals()
+        totalsForDay.tokens += answer.volume - counted.volume
+        if answer.cost > 0 {
+            totalsForDay.cost[short, default: 0] += answer.cost - counted.cost
+        }
         totals[day] = totalsForDay
-        return true
+        return day
     }
 
     // MARK: - Что из накопленного показываем
@@ -159,9 +184,11 @@ public struct ScanState: Codable, Sendable {
 
         let (best, current) = StatsScanner.streaks(days.keys.sorted(), now: now,
                                                    calendar: calendar)
-        return UsageStats(days: days, hours: todayHours, requests: requests, transcripts: files,
+        return UsageStats(days: days, hours: todayHours, requests: requests,
+                          transcripts: sessions.count,
                           bestStreak: best, currentStreak: current, scannedAt: scannedAt,
-                          lifetimeTokens: lifetime, lifetimeCost: cost, totalsByDay: totals)
+                          lifetimeTokens: lifetime, lifetimeCost: cost, totalsByDay: totals,
+                          sessionDays: Array(sessions.values))
     }
 
     /// Деньги за сегодня и за неделю из уже посчитанных дневных сумм.
